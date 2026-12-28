@@ -1,12 +1,7 @@
-
-let storage = null;
-try { storage = require('@react-native-async-storage/async-storage').default; } catch (e) { /* memory only */ }
-const K = { appts: 'ubclinic_appointments_v1', profiles: 'ubclinic_profiles_v1', logs: 'ubclinic_logs_v1', shifts: 'ubclinic_shifts_v1' };
+// Change this to your computer's IP address (run ipconfig).
+export const API_URL = 'http://192.168.1.10:3000';
 
 export const ID_RE = /^\d{7}$/;                 // Student ID and Employee ID: exactly 7 digits
-export const PASSWORD = 'student123';           // demo: every patient shares it
-export const STAFF = { clinichead: { role: 'admin', name: 'Clinic head' }, nurse: { role: 'nurse', name: 'School nurse' } };
-export const STAFF_PASSWORD = '12345678';
 export const DOCS = [
   { id: 1, name: 'Dr. Maria Reyes', spec: 'General physician' },
   { id: 2, name: 'Dr. Paolo Santos', spec: 'General physician' },
@@ -26,56 +21,37 @@ const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
 const hhmm = (m) => p2(Math.floor(m / 60)) + ':' + p2(m % 60);
 const plusDays = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
 const weekday = (d) => { while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1); return d; };
-export const SAMPLES = [
-  ['1234501', 'Ana Villanueva', 'student', 'BS Information Technology'], ['1234502', 'Marco Dizon', 'student', 'BS Nursing'],
-  ['1234503', 'Bea Santiago', 'student', 'BS Education'], ['1234504', 'Carlo Mendoza', 'student', 'BS Engineering'],
-  ['1234505', 'Dana Ramos', 'student', 'BS Business Administration'], ['1234506', 'Ethan Lim', 'student', 'BS Information Technology'],
-  ['1234507', 'Faith Aquino', 'student', 'BS Nursing'], ['1234508', 'Gio Bautista', 'student', 'BS Education'],
-  ['1234509', 'Jules Castillo', 'student', 'BS Engineering'], ['7654301', 'Mrs. Helen Garcia', 'employee', null],
-  ['7654302', 'Mr. Ramon Torres', 'employee', null], ['7654303', 'Ms. Irene Navarro', 'employee', null],
-];
-
-let data = { appts: [], profiles: {}, logs: [], shifts: [] };
-let sid = 1;
-function seedShifts() {
-  const out = [];
-  DOCS.forEach((d) => (d.id === 1 ? [1, 2, 3, 4, 5] : d.id === 2 ? [1, 3, 5] : [2, 4]).forEach((day) =>
-    out.push({ id: sid++, doc: d.id, day, s: d.id === 2 ? '13:00' : '08:00', e: d.id === 2 ? '17:00' : '12:00', cap: 2 })));
+let data = { appts: [], logs: [], shifts: [] };
+let token = null;
+const listeners = new Set();
+export const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+async function call(name, body) {
+  const sent = token;
+  let res, out;
+  try {
+    res = await fetch(API_URL + '/api/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: JSON.stringify(body || {}) });
+    out = await res.json();
+  } catch (e) { throw new Error('Cannot reach the clinic server.'); }
+  if (!res.ok) throw new Error(out.error);
+  if (name !== 'login' && sent !== token) return out;
+  data = out.data; listeners.forEach((f) => f());
   return out;
 }
-function seedAppts() {
-  const d1 = weekday(new Date()), d2 = new Date(d1); d2.setDate(d2.getDate() + 1); weekday(d2);
-  return [
-    { id: 'sample1', pid: '1234501', name: 'Ana Villanueva', type: 'student', program: 'BS Information Technology', doctorId: 1, doctor: 'Dr. Maria Reyes', date: key(d1), time: '10:00', reason: 'Headache since morning', status: 'Booked', createdAt: Date.now() },
-    { id: 'sample2', pid: '7654301', name: 'Mrs. Helen Garcia', type: 'employee', program: null, doctorId: 1, doctor: 'Dr. Maria Reyes', date: key(d2), time: '09:30', reason: 'Blood pressure check', status: 'Booked', createdAt: Date.now() },
-  ];
-}
-const persist = (k) => { if (storage) storage.setItem(K[k], JSON.stringify(data[k])).catch(() => {}); };
-export const ready = (async () => {
-  for (const k of Object.keys(K)) {
-    try { const raw = storage && (await storage.getItem(K[k])); if (raw) data[k] = JSON.parse(raw); else data[k] = null; } catch (e) { data[k] = null; }
-  }
-  if (!data.appts) { data.appts = seedAppts(); persist('appts'); }
-  if (!data.shifts) { data.shifts = seedShifts(); persist('shifts'); }
-  if (!data.profiles) data.profiles = {};
-  if (!data.logs) data.logs = [];
-  sid = data.shifts.reduce((m, s) => Math.max(m, s.id), 0) + 1;
-})();
+export const login = async (id, password) => { const out = await call('login', { id, password }); token = out.token; return out; };
+export const logout = () => { token = null; data = { appts: [], logs: [], shifts: [] }; };
+setInterval(() => { if (token) call('data').catch(() => {}); }, 5000);
 
 export const appts = () => data.appts;
 export const logs = () => data.logs;
 export const shifts = () => data.shifts;
-export const newId = () => 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-export const updateAppt = (id, patch) => { const i = data.appts.findIndex((x) => x.id === id); if (i < 0) return null; data.appts[i] = { ...data.appts[i], ...patch }; persist('appts'); return data.appts[i]; };
-export const addLog = (r) => { data.logs.unshift(r); persist('logs'); };
-export const saveProfile = (pid, p) => {
-  data.profiles[pid] = p; persist('profiles');
-  data.appts = data.appts.map((a) => (a.pid === pid && (a.status === 'Booked' || a.status === 'Arrived') ? { ...a, name: p.name, type: p.type, program: p.program } : a)); persist('appts');
-};
-export const profileOf = (pid) => { const s = data.profiles[pid]; if (s && s.name) return s; const x = SAMPLES.find((a) => a[0] === pid); return x ? { name: x[1], type: x[2], program: x[3] } : null; };
-export const addShift = (s) => { data.shifts.push({ id: sid++, ...s }); persist('shifts'); };
-export const removeShift = (id) => { data.shifts = data.shifts.filter((s) => s.id !== id); persist('shifts'); };
-export const resetAll = () => { data = { appts: seedAppts(), profiles: {}, logs: [], shifts: seedShifts() }; Object.keys(K).forEach(persist); };
+export const updateAppt = (id, patch) => call('update', { id, patch });
+export const addLog = (r) => call('log', r);
+export const saveProfile = (p) => call('profile', p);
+export const addShift = (s) => call('addShift', s);
+export const removeShift = (id) => call('removeShift', { id });
+export const resetAll = () => call('reset');
+export const bookAppt = (b) => call('book', b);
+export const cancelAppt = (id) => call('cancel', { id });
 export const shiftAt = (doc, date, time) => { const wd = parseKey(date).getDay(); return data.shifts.find((s) => s.doc == doc && s.day === wd && time >= s.s && time < s.e); };
 
 const LEAVE = key(plusDays(2)) + '|1';    // demo: Dr. Reyes is on leave in two days
@@ -89,12 +65,3 @@ export function scheduleFor(date) {
     return { ...d, hours: sh.map((s) => s.s + ' to ' + s.e).join(', '), leave: date + '|' + d.id === LEAVE ? 'On leave' : null, slots };
   }).filter(Boolean);
 }
-export function bookAppt(b) {
-  if (data.appts.some((a) => a.pid === b.pid && a.date === b.date && a.time === b.time && a.status !== 'Cancelled')) throw new Error('You already have an appointment at this time.');
-  const day = scheduleFor(b.date).find((x) => x.id === b.doctorId), s = day && day.slots.find((x) => x.time === b.time);
-  if (!day || day.leave) throw new Error('This doctor is not on duty at that time.');
-  if (!s || s.left < 1) throw new Error('That time just filled up. Please pick another.');
-  const a = { id: newId(), pid: b.pid, name: b.patient, type: b.type, program: b.program, doctorId: b.doctorId, doctor: day.name, date: b.date, time: b.time, reason: b.reason, status: 'Booked', createdAt: Date.now() };
-  data.appts.push(a); persist('appts'); return a;
-}
-export const cancelAppt = (id) => updateAppt(id, { status: 'Cancelled' });
