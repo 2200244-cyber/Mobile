@@ -10,15 +10,16 @@ export default function Dashboard() {
   const [tab, setTab] = useState('queue');
   const [, force] = useReducer((x) => x + 1, 0);
   const idle = useRef(null); const active = useRef(false);
-  const signOut = (msg) => { active.current = false; clearTimeout(idle.current); setSession(null); setP(''); setLoginErr(msg || ''); };
+  const signOut = (msg) => { S.logout(); active.current = false; clearTimeout(idle.current); setSession(null); setP(''); setLoginErr(msg || ''); };
   const touch = () => { clearTimeout(idle.current); if (active.current) idle.current = setTimeout(() => signOut('You were signed out after 10 minutes of inactivity to protect patient privacy.'), 600000); };
-  useEffect(() => () => clearTimeout(idle.current), []);
+  useEffect(() => () => { clearTimeout(idle.current); S.logout(); }, []);
 
-  const login = () => {
+  const login = async () => {
     if (!u.trim() || !p) return setLoginErr('Enter your username and password.');
     if (fails >= 5) return setLoginErr('Too many attempts. Close and reopen this screen to try again.');
-    const a = S.STAFF[u.trim().toLowerCase()];
-    if (!a || p !== S.STAFF_PASSWORD) { setFails(fails + 1); return setLoginErr('Wrong username or password.'); }
+    let a;
+    try { a = (await S.login(u.trim().toLowerCase(), p)).user; } catch (err) { setFails(fails + 1); return setLoginErr(err.message); }
+    if (!a) return setLoginErr('Staff accounts only.');
     setFails(0); setLoginErr(''); setU(''); setP(''); setSession(a); setTab('queue'); active.current = true; touch();
   };
   const wrap = (c) => <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }} onTouchStart={touch}>{c}</ScrollView>;
@@ -44,6 +45,7 @@ export default function Dashboard() {
 
 function Queue({ admin, session, force }) {
   const [doc, setDoc] = useState(0); const [when, setWhen] = useState('week');
+  const run = (job, msg) => job.then(() => toast(msg)).catch((e) => toast(e.message, false));
   const [edit, setEdit] = useState(null); const [log, setLog] = useState(null);
   const t0 = S.key(new Date()), end = new Date(); end.setDate(end.getDate() + 7);
   const list = S.appts().filter((a) => (!doc || a.doctorId === doc) && (when === 'all' || (when === 'today' ? a.date === t0 : a.date >= t0 && a.date <= S.key(end)))).sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
@@ -54,7 +56,7 @@ function Queue({ admin, session, force }) {
       <Label>Doctor</Label><Row><Chip label="All" on={!doc} onPress={() => setDoc(0)} />{S.DOCS.map((d) => <Chip key={d.id} label={d.name.replace('Dr. ', '')} on={doc === d.id} onPress={() => setDoc(d.id)} />)}</Row>
       <Label>Show</Label><Row><Chip label="Today" on={when === 'today'} onPress={() => setWhen('today')} /><Chip label="Next 7 days" on={when === 'week'} onPress={() => setWhen('week')} /><Chip label="All dates" on={when === 'all'} onPress={() => setWhen('all')} /></Row>
       <Hint>{n('Booked')} waiting, {n('Arrived')} arrived, {n('Done')} done</Hint>
-      {admin && <Btn small title="Reset demo data" onPress={() => ask('Erase all demo appointments, logs and shifts?', () => { S.resetAll(); setEdit(null); setLog(null); toast('Demo data reset.'); force(); })} style={{ marginTop: 10, alignSelf: 'flex-start' }} />}</Card>
+      {admin && <Btn small title="Reset demo data" onPress={() => ask('Erase all demo appointments, logs and shifts?', () => { setEdit(null); setLog(null); run(S.resetAll(), 'Demo data reset.'); })} style={{ marginTop: 10, alignSelf: 'flex-start' }} />}</Card>
     {edit && <EditForm a={edit} onClose={() => { setEdit(null); force(); }} />}
     {log && <LogForm a={log} session={session} onClose={() => { setLog(null); force(); }} />}
     {list.length === 0 && <Hint>No appointments for this filter.</Hint>}
@@ -67,7 +69,7 @@ function Queue({ admin, session, force }) {
         <Text style={{ color: C.muted }}>ID {a.pid} · {a.program || 'Employee'}</Text><Text style={{ color: C.ink, marginTop: 4 }}>Reason: {a.reason}</Text>
         <Row style={{ marginTop: 10 }}>
           {open && <Btn small title="Edit" onPress={() => { setLog(null); setEdit(a); }} />}
-          {a.status === 'Booked' && <Btn small title="Mark arrived" onPress={() => { S.updateAppt(a.id, { status: 'Arrived' }); toast('Patient marked as arrived.'); force(); }} />}
+          {a.status === 'Booked' && <Btn small title="Mark arrived" onPress={() => run(S.updateAppt(a.id, { status: 'Arrived' }), 'Patient marked as arrived.')} />}
           {open && <Btn small kind={a.status === 'Arrived' ? 'gold' : 'ghost'} title="Mark done" onPress={() => { setEdit(null); setLog(a); }} />}
           {missing && <Btn small kind="gold" title="Add missing log" onPress={() => { setEdit(null); setLog(a); }} />}</Row></Card>);
     })}
@@ -79,7 +81,7 @@ function EditForm({ a, onClose }) {
   const [errs, setErrs] = useState([]);
   const ok = S.validDate(f.date) && S.validTime(f.time);
   const on = ok ? S.DOCS.filter((x) => S.shiftAt(x.id, f.date, f.time)).map((x) => x.name) : [];
-  const save = () => {
+  const save = async () => {
     const er = [];
     if (!S.validDate(f.date)) er.push('Enter a date like 2026-12-15.');
     if (!S.validTime(f.time)) er.push('Enter a time like 09:30.');
@@ -91,7 +93,7 @@ function EditForm({ a, onClose }) {
       if (others.some((x) => x.pid === a.pid)) er.push('This patient already has an appointment at that time.');
     }
     setErrs(er); if (er.length) return;
-    S.updateAppt(a.id, { doctorId: f.doc, doctor: S.dn(f.doc), date: f.date, time: f.time, reason: f.reason.trim(), status: f.status });
+    try { await S.updateAppt(a.id, { doctorId: f.doc, date: f.date, time: f.time, reason: f.reason.trim(), status: f.status }); } catch (e) { return toast(e.message, false); }
     toast('Appointment updated.'); onClose();
   };
   return (<Card style={{ backgroundColor: C.soft }}><H2>Edit appointment for {a.name} (ID {a.pid})</H2>
@@ -108,7 +110,7 @@ function EditForm({ a, onClose }) {
 function LogForm({ a, session, onClose }) {
   const [f, setF] = useState({ comp: a.reason, temp: '', bp: '', pulse: '', wt: '', dx: '', status: 'Completed' });
   const [errs, setErrs] = useState([]); const set = (k) => (v) => setF({ ...f, [k]: v });
-  const save = () => {
+  const save = async () => {
     const er = [], t = parseFloat(f.temp), pr = parseInt(f.pulse, 10), m = /^(\d{2,3})\/(\d{2,3})$/.exec(f.bp.trim());
     if (f.comp.trim().length < 3) er.push('Enter the chief complaint.');
     if (!(t >= 34 && t <= 43)) er.push('Temperature must be between 34 and 43 °C.');
@@ -117,8 +119,8 @@ function LogForm({ a, session, onClose }) {
     if (f.wt && !(parseFloat(f.wt) > 0 && parseFloat(f.wt) < 300)) er.push('Weight must be a realistic number in kg.');
     if (f.dx.trim().length < 5) er.push('Enter the diagnosis or notes.');
     setErrs(er); if (er.length) return;
-    S.addLog({ apptId: a.id, date: a.status === 'Done' ? a.date : S.key(new Date()), id: a.pid, name: a.name, type: a.type, prog: a.program, complaint: f.comp.trim(), dx: f.dx.trim(), doc: a.doctorId, temp: t.toFixed(1), bp: f.bp.trim(), pulse: pr, wt: f.wt, status: f.status, by: session.name });
-    S.updateAppt(a.id, { status: 'Done' }); toast('Marked as done and added to patient records.'); onClose();
+    try { await S.addLog({ apptId: a.id, date: a.status === 'Done' ? a.date : S.key(new Date()), id: a.pid, name: a.name, type: a.type, prog: a.program, complaint: f.comp.trim(), dx: f.dx.trim(), doc: a.doctorId, temp: t.toFixed(1), bp: f.bp.trim(), pulse: pr, wt: f.wt, status: f.status, by: session.name }); } catch (e) { return toast(e.message, false); }
+    toast('Marked as done and added to patient records.'); onClose();
   };
   return (<Card style={{ backgroundColor: C.soft }}><H2>{a.status === 'Done' ? 'Add the missing clinic log for ' : 'Complete the clinic log: '}{a.name} (ID {a.pid})</H2>
     <Field label="Chief complaint" value={f.comp} onChangeText={set('comp')} />
@@ -135,14 +137,14 @@ function LogForm({ a, session, onClose }) {
 function Schedules({ force }) {
   const [f, setF] = useState({ doc: 1, day: 1, s: '08:00', e: '12:00', cap: '2' }); const [err, setErr] = useState('');
   const rows = [...S.shifts()].sort((a, b) => a.doc - b.doc || a.day - b.day || a.s.localeCompare(b.s));
-  const add = () => {
+  const add = async () => {
     const cap = parseInt(f.cap, 10); let er = '';
     if (!S.validTime(f.s) || !S.validTime(f.e)) er = 'Enter start and end times like 08:00.';
     else if (f.e <= f.s) er = 'The end time must be later than the start time.';
     else if (!(cap >= 1 && cap <= 10)) er = 'Capacity must be a number from 1 to 10.';
     else if (S.shifts().some((x) => x.doc === f.doc && x.day === f.day && f.s < x.e && f.e > x.s)) er = `${S.dn(f.doc)} already has a shift that overlaps this time on ${DAYS_LABEL[f.day]}.`;
     setErr(er); if (er) return;
-    S.addShift({ doc: f.doc, day: f.day, s: f.s, e: f.e, cap }); toast('Shift added.'); force();
+    try { await S.addShift({ doc: f.doc, day: f.day, s: f.s, e: f.e, cap }); toast('Shift added.'); } catch (e) { toast(e.message, false); }
   };
   return (<>
     <Card><H2>Doctor duty schedules</H2>
@@ -154,7 +156,7 @@ function Schedules({ force }) {
       <Err>{err}</Err><Btn kind="primary" title="Add shift" onPress={add} style={{ marginTop: 14 }} /></Card>
     {rows.length === 0 && <Hint>No shifts yet. Add one above.</Hint>}
     {rows.map((x) => (<Card key={x.id}><Text style={{ fontWeight: '700', color: C.ink }}>{S.dn(x.doc)}</Text><Text style={{ color: C.ink }}>{DAYS_LABEL[x.day]}, {x.s} to {x.e}, {x.cap} per slot</Text>
-      <Btn small title="Remove" onPress={() => ask('Remove this shift?', () => { S.removeShift(x.id); toast('Shift removed.'); force(); })} style={{ marginTop: 8, alignSelf: 'flex-start' }} /></Card>))}
+      <Btn small title="Remove" onPress={() => ask('Remove this shift?', () => S.removeShift(x.id).then(() => toast('Shift removed.')).catch((e) => toast(e.message, false)))} style={{ marginTop: 8, alignSelf: 'flex-start' }} /></Card>))}
   </>);
 }
 
