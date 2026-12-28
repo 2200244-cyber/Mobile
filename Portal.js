@@ -19,35 +19,36 @@ export default function Portal() {
   const days = useMemo(() => Array.from({ length: 7 }, (_, i) => { const d = new Date(); d.setDate(d.getDate() + i); return S.key(d); }), []);
   const idle = useRef(null); const active = useRef(false);
 
-  const signOut = (msg) => { active.current = false; clearTimeout(idle.current); setStage('login'); setUser(null); setCurPid(null); setPick(null); setReason(''); setPass(''); setE({ pass: msg || '' }); };
+  const signOut = (msg) => { S.logout(); active.current = false; clearTimeout(idle.current); setStage('login'); setUser(null); setCurPid(null); setPick(null); setReason(''); setPass(''); setE({ pass: msg || '' }); };
   const touch = () => { clearTimeout(idle.current); if (active.current) idle.current = setTimeout(() => signOut('You were signed out after 10 minutes of inactivity.'), 600000); };
-  useEffect(() => () => clearTimeout(idle.current), []);
+  useEffect(() => () => { clearTimeout(idle.current); S.logout(); }, []);
 
   const enter = (p, id) => { setUser({ pid: id, ...p }); setStage('app'); setEditing(false); active.current = true; touch(); };
-  const login = () => {
+  const login = async () => {
     const errs = { pid: S.ID_RE.test(pid.trim()) ? '' : 'ID must be exactly 7 digits, numbers only.', pass: pass ? '' : 'Enter your password.' };
     setE(errs); if (errs.pid || errs.pass) return;
     if (fails >= 5) return setE({ pass: 'Too many attempts. Close and reopen this screen to try again.' });
-    if (pass !== S.PASSWORD) { setFails(fails + 1); return setE({ pass: 'Wrong ID or password.' }); }
-    const id = pid.trim(); setFails(0); setPid(''); setPass(''); setE({}); setCurPid(id);
-    const p = S.profileOf(id);
+    const id = pid.trim(); let p;
+    try { p = (await S.login(id, pass)).profile; } catch (err) { setFails(fails + 1); return setE({ pass: err.message }); }
+    setFails(0); setPid(''); setPass(''); setE({}); setCurPid(id);
     if (p) enter(p, id); else { setF({ name: '', type: 'student', program: '' }); setStage('profile'); active.current = true; touch(); }
   };
   const startEdit = () => { setF({ name: user.name, type: user.type, program: user.program || '' }); setE({}); setEditing(true); setStage('profile'); };
-  const saveProfile = () => {
+  const saveProfile = async () => {
     const name = f.name.trim().replace(/\s+/g, ' ');
     if (name.length < 5 || name.split(' ').length < 2 || !/^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ .,'’-]*$/.test(name)) return setE({ name: 'Enter your full name (first and last name), using letters only.' });
     const p = { name, type: f.type, program: f.program.trim().slice(0, 60) || null };
-    S.saveProfile(curPid, p); enter(p, curPid); toast('Profile saved.');
+    try { await S.saveProfile(p); } catch (err) { return toast(err.message, false); }
+    enter(p, curPid); toast('Profile saved.');
   };
 
-  const book = () => {
+  const book = async () => {
     if (reason.trim().length < 3) return setE({ reason: 'Tell the clinic briefly why you are coming.' });
-    try { S.bookAppt({ pid: user.pid, patient: user.name, type: user.type, program: user.program, doctorId: pick.doctorId, date, time: pick.time, reason: reason.trim() }); toast('Booked. See you at the clinic.'); setReason(''); setPick(null); setE({}); }
+    try { await S.bookAppt({ pid: user.pid, patient: user.name, type: user.type, program: user.program, doctorId: pick.doctorId, date, time: pick.time, reason: reason.trim() }); toast('Booked. See you at the clinic.'); setReason(''); setPick(null); setE({}); }
     catch (err) { toast(err.message, false); setPick(null); }
     force();
   };
-  const cancel = (id) => ask('Cancel this appointment?', () => { S.cancelAppt(id); toast('Appointment cancelled.'); force(); });
+  const cancel = (id) => ask('Cancel this appointment?', async () => { try { await S.cancelAppt(id); toast('Appointment cancelled.'); } catch (err) { toast(err.message, false); } });
 
   const wrap = (children) => <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16 }} onTouchStart={touch}>{children}</ScrollView>;
 
